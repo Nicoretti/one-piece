@@ -36,6 +36,7 @@ DEFAULTS = {
     "env": BASE_ENV,
     "log_level": "INFO",
     "dryrun": False,
+    "host_paths": False,
 }
 
 

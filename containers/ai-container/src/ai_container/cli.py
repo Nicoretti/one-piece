@@ -2,6 +2,7 @@ import logging
 import os
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 
 import rich_click as click
 from click.core import ParameterSource
@@ -39,10 +40,12 @@ class Context:
     Attributes:
         default_env: Environment used when a command gets no ``-e/--env``.
         dryrun: Whether to print podman commands instead of executing them.
+        host_paths: Default for ``--host-paths/--no-host-paths``.
     """
 
     default_env: str
     dryrun: bool
+    host_paths: bool
 
 
 @dataclass(frozen=True)
@@ -79,28 +82,45 @@ env_option = click.option(
     help="Which environment (customized image) to use. [config: env]",
 )
 
-def _check_mounts(
-    ctx: click.Context, param: click.Parameter, values: tuple[str, ...]
-) -> tuple[str, ...]:
-    """Reject mount combinations that would collide inside ``/workspace``."""
-    try:
-        workspace_mounts(values)
-    except ValueError as exc:
-        raise click.BadParameter(str(exc), ctx=ctx, param=param) from exc
-    return values
-
-
 # Shared optional ``PATHS`` argument: zero, one or many host paths for /workspace.
 paths_argument = click.argument(
     "paths",
     nargs=-1,
     type=click.Path(exists=True),
-    callback=_check_mounts,
     help=(
         "Host paths to mount into /workspace. One path is mounted as /workspace, "
         "several as /workspace/<name>, none gives an empty workspace."
     ),
 )
+
+# Shared ``--host-paths`` flag: mirror host locations instead of /workspace.
+host_paths_option = click.option(
+    "--host-paths/--no-host-paths",
+    "host_paths",
+    default=None,
+    help=(
+        "Mount PATHS at their host locations (e.g. /Users/foo/bar) instead of "
+        "under /workspace; the container starts in their common parent. "
+        "[config: host_paths]"
+    ),
+)
+
+
+def _mounts(
+    ctx: Context, paths: tuple[str, ...], *, host_paths: bool | None
+) -> dict[Path, str]:
+    """Resolve PATHS to container mounts, reporting conflicts as usage errors.
+
+    ``host_paths`` comes from the command line; ``None`` means the flag was not
+    given, so the configured default applies.
+    """
+    if host_paths is None:
+        host_paths = ctx.host_paths
+    log.debug("Mounting at host paths: %s", host_paths)
+    try:
+        return workspace_mounts(paths, host_paths=host_paths)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
 
 
 class PassthroughCommand(click.RichCommand):
@@ -175,7 +195,9 @@ def ai(
     log_level = _resolve_option(ctx, "log_level", log_level, config["log_level"])
     dryrun = _resolve_option(ctx, "dryrun", dryrun, config["dryrun"])
     logging.getLogger().setLevel(log_level.upper())
-    ctx.obj = Context(default_env=config["env"], dryrun=dryrun)
+    ctx.obj = Context(
+        default_env=config["env"], dryrun=dryrun, host_paths=config["host_paths"]
+    )
 
 
 def _resolve_option(ctx: click.Context, name: str, value, fallback):
@@ -218,25 +240,29 @@ def _prepare(ctx: Context, env_name: str | None) -> str:
 @click.argument("tool", type=click.Choice(list(TOOLS)), help="Which registered tool to launch")
 @paths_argument
 @env_option
+@host_paths_option
 @click.pass_context
 def agent(
     click_ctx: click.Context,
     tool: str,
     paths: tuple[str, ...],
     env_name: str | None,
+    host_paths: bool | None,
 ) -> None:
     """Start a specific AI-agent/tool.
 
     TOOL is one of: pi, opc (OpenCode), claude, aic (aichat), llm.
     PATHS are mounted into /workspace, e.g. ``ai agent pi ./app ./lib``.
     ARGS after ``--`` are passed straight through to the tool, e.g.
-    ``ai agent pi . -- --model x``.
+    ``ai agent pi . -- --model x``. With ``--host-paths`` they keep their host
+    locations instead, e.g. ``ai agent pi --host-paths ~/src/app``.
     """
     ctx: Context = click_ctx.obj
+    mounts = _mounts(ctx, paths, host_paths=host_paths)
     env = _prepare(ctx, env_name)
     spec = TOOLS[tool]
     run_container(
-        paths,
+        mounts,
         [*spec.command, *click_ctx.meta["tool_args"]],
         env=env,
         include_pi_volume=spec.include_pi_volume,
@@ -248,15 +274,23 @@ def agent(
 @click.command("shell")
 @paths_argument
 @env_option
+@host_paths_option
 @click.pass_obj
-def shell(ctx: Context, paths: tuple[str, ...], env_name: str | None) -> None:
+def shell(
+    ctx: Context,
+    paths: tuple[str, ...],
+    env_name: str | None,
+    host_paths: bool | None,
+) -> None:
     """Open a shell in the AI container.
 
     Launch an interactive shell session within the AI container
-    for manual command execution and exploration, e.g. ``ai shell ./app ./lib``.
+    for manual command execution and exploration, e.g. ``ai shell ./app ./lib``
+    or ``ai shell --host-paths ./app`` to keep the host location.
     """
+    mounts = _mounts(ctx, paths, host_paths=host_paths)
     env = _prepare(ctx, env_name)
-    run_container(paths, ["/bin/bash"], env=env, dryrun=ctx.dryrun)
+    run_container(mounts, ["/bin/bash"], env=env, dryrun=ctx.dryrun)
 
 
 @click.group("image")

@@ -17,11 +17,11 @@ import shutil
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from graphlib import CycleError, TopologicalSorter
 from inspect import cleandoc
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from podman import PodmanClient
 from podman.errors import APIError, PodmanError
@@ -64,6 +64,13 @@ VOLUME_MOUNTS = {
 ANONYMOUS_VOLUME_OVERLAYS = ["/root/.config/nvim"]
 
 VOLUMES = tuple(VOLUME_MOUNTS)
+
+#: Container paths a ``host_paths`` mount must neither replace nor hide.
+RESERVED_PATHS = (
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/run",
+    "/sbin", "/sys", "/tmp", "/usr", "/var",
+    WORKSPACE_MOUNT, *VOLUME_MOUNTS.values(), *ANONYMOUS_VOLUME_OVERLAYS,
+)
 
 SERVICE_HINT = (
         cleandoc(
@@ -329,17 +336,25 @@ def ensure_images(
             build_image(env, no_cache=no_cache, dryrun=dryrun)
 
 
-def workspace_mounts(paths: Sequence[str]) -> dict[Path, str]:
+def workspace_mounts(
+    paths: Sequence[str], *, host_paths: bool = False
+) -> dict[Path, str]:
     """Map host paths to their mount targets inside the container.
 
-    A single path is mounted at ``/workspace`` itself, multiple paths are
-    mounted side by side at ``/workspace/<basename>``. No paths yields an
-    empty mapping (the container gets an empty workspace).
+    By default a single path is mounted at ``/workspace`` itself, multiple
+    paths are mounted side by side at ``/workspace/<basename>``. With
+    ``host_paths`` every path is mounted at its own absolute host path
+    (``/Users/foo/bar`` -> ``/Users/foo/bar``). No paths yields an empty
+    mapping.
 
     Raises:
-        ValueError: If two paths share the same basename.
+        ValueError: If two paths share the same basename (default mode), or a
+            path would replace or hide a reserved container path
+            (``host_paths`` mode).
     """
     hosts = list(dict.fromkeys(Path(path).resolve() for path in paths))
+    if host_paths:
+        return _host_path_mounts(hosts)
     if len(hosts) == 1:
         return {hosts[0]: WORKSPACE_MOUNT}
     names = Counter(host.name for host in hosts)
@@ -350,15 +365,44 @@ def workspace_mounts(paths: Sequence[str]) -> dict[Path, str]:
     return {host: f"{WORKSPACE_MOUNT}/{host.name}" for host in hosts}
 
 
-def _volume_specs(paths: Sequence[str], *, include_pi_volume: bool) -> list[str]:
+def _host_path_mounts(hosts: Sequence[Path]) -> dict[Path, str]:
+    """Mount every host path at the identical path inside the container.
+
+    Raises:
+        ValueError: If a path equals or contains a reserved container path.
+    """
+    for host in hosts:
+        hidden = [path for path in RESERVED_PATHS if Path(path).is_relative_to(host)]
+        if hidden:
+            raise ValueError(
+                f"Cannot mount '{host}' at its host path, it would hide "
+                f"{', '.join(hidden)} inside the container."
+            )
+    return {host: str(host) for host in hosts}
+
+
+def mount_workdir(mounts: Mapping[Path, str]) -> str:
+    """Return the container working directory for ``mounts``.
+
+    This is the deepest directory containing every mount (a mounted file
+    counts as its parent directory), or ``/workspace`` without mounts.
+    """
+    dirs = [
+        target if host.is_dir() else str(PurePosixPath(target).parent)
+        for host, target in mounts.items()
+    ]
+    return os.path.commonpath(dirs) if dirs else WORKSPACE_MOUNT
+
+
+def _volume_specs(
+    mounts: Mapping[Path, str], *, include_pi_volume: bool
+) -> list[str]:
     """Return ``source:target`` volume specs for a container run.
 
     Selection (which volumes to mount) is kept separate from the host
     workspace bind mounts.
     """
-    binds = (
-        f"{host}:{target}:rw,z" for host, target in workspace_mounts(paths).items()
-    )
+    binds = (f"{host}:{target}:rw,z" for host, target in mounts.items())
     named = (
         f"{name}:{target}"
         for name, target in VOLUME_MOUNTS.items()
@@ -426,7 +470,7 @@ def remove_environment(env: str, *, purge: bool = False, dryrun: bool = False) -
 
 
 def run_container(
-        paths: Sequence[str],
+        mounts: Mapping[Path, str],
         command: Sequence[str],
         *,
         env: str = BASE_ENV,
@@ -437,8 +481,9 @@ def run_container(
     """Launch an interactive container.
 
     Args:
-        paths: Host paths to mount into ``/workspace`` (see
-            :func:`workspace_mounts`); may be empty.
+        mounts: Host paths and their container targets, as returned by
+            :func:`workspace_mounts`; may be empty. The working directory is
+            derived from them (see :func:`mount_workdir`).
         command: Command (and args) to execute inside the container.
         env: Environment whose image (``aic:<env>``) to run.
         include_pi_volume: Whether to mount the ``pi-config`` volume.
@@ -447,15 +492,16 @@ def run_container(
 
     Returns:
         The container process exit code.
-
-    Raises:
-        ValueError: If two mounted paths share the same basename.
     """
-    specs = _volume_specs(paths, include_pi_volume=include_pi_volume)
+    specs = _volume_specs(mounts, include_pi_volume=include_pi_volume)
     volume_args = [arg for spec in specs for arg in ("--volume", spec)]
+    workdir = ["--workdir", mount_workdir(mounts)]
     trailing = ["."] if workdir_arg else []
 
-    cmd = ["podman", "run", *volume_args, "-it", image_tag(env), *command, *trailing]
+    cmd = [
+        "podman", "run", *volume_args, *workdir,
+        "-it", image_tag(env), *command, *trailing,
+    ]
     if dryrun:
         _emit(cmd)
         return 0

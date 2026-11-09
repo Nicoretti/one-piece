@@ -79,6 +79,20 @@ ai shell ./mount1 ../mount2        # ./mount1           -> /workspace/mount1
 When you pass several paths, each folder is mounted under its own name, so
 folder names must be distinct.
 
+Use `--host-paths` to mount folders at the same absolute path as on the host
+instead (handy when paths show up in logs, configs or tool output):
+
+```bash
+ai shell --host-paths ~/src/app            # /Users/foo/src/app -> /Users/foo/src/app
+ai agent pi --host-paths ~/src/app ~/lib   # starts in their common parent (/Users/foo)
+```
+
+To make this the default, set `host_paths = true` in a config file (see
+[Config Files](#config-files)); `--no-host-paths` switches it off for a single
+run. The container starts in the deepest folder that contains all mounts. Paths
+that would hide parts of the container system (e.g. `/`, `/usr`, `/etc`,
+`/root`) are refused.
+
 ### Rebuilding the Container Image
 
 The container image is built automatically on first use via the Podman SDK.
@@ -149,8 +163,9 @@ environments, so credentials and config are entered once and work everywhere.
 
 ### Config Files
 
-Defaults for `-e/--env` and the global flags (`--log-level`, `--dryrun`) can be set
-in a TOML config file, so you don't have to repeat them on every invocation.
+Defaults for `-e/--env`, `--host-paths` and the global flags (`--log-level`,
+`--dryrun`) can be set in a TOML config file, so you don't have to repeat them
+on every invocation.
 Files are merged from several sources, **highest precedence first**:
 
 1. `./.ai-container.toml` — project-local, in the current working directory
@@ -166,6 +181,7 @@ the keys it cares about; the rest fall through to the next layer.
 env = "rust"        # default environment
 log_level = "DEBUG" # one of: DEBUG, INFO, WARNING, ERROR, CRITICAL
 dryrun = false
+host_paths = true   # mount folders at their host paths (see --host-paths)
 ```
 
 ### Provided Tools
