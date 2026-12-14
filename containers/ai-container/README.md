@@ -65,6 +65,12 @@ Pass additional arguments to the tool after `--`:
 ai agent pi /path/to/project -- --verbose --model claude-3-sonnet
 ```
 
+Use `-p/--pipe` to pipe the shell's stdin into the tool. The container is
+started without a TTY (`podman run -i`), so interactive tool UIs are disabled:
+```bash
+cat notes.txt | ai agent pi . -p -- "summarize this"
+```
+
 ### Mounting Folders
 
 The paths you pass decide what the container sees in `/workspace`:

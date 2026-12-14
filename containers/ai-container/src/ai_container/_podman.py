@@ -476,9 +476,10 @@ def run_container(
         env: str = BASE_ENV,
         include_pi_volume: bool = True,
         workdir_arg: bool = False,
+        tty: bool = True,
         dryrun: bool = False,
 ) -> int:
-    """Launch an interactive container.
+    """Launch a container, interactively or with piped stdin.
 
     Args:
         mounts: Host paths and their container targets, as returned by
@@ -488,6 +489,8 @@ def run_container(
         env: Environment whose image (``aic:<env>``) to run.
         include_pi_volume: Whether to mount the ``pi-config`` volume.
         workdir_arg: If True, append ``.`` after the command (used by opencode).
+        tty: Whether to allocate a TTY; False keeps stdin open for piping
+            (``-i`` instead of ``-it``).
         dryrun: If True, print the ``podman run`` command instead of running it.
 
     Returns:
@@ -500,7 +503,7 @@ def run_container(
 
     cmd = [
         "podman", "run", *volume_args, *workdir,
-        "-it", image_tag(env), *command, *trailing,
+        ("-it" if tty else "-i"), image_tag(env), *command, *trailing,
     ]
     if dryrun:
         _emit(cmd)

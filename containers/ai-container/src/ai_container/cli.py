@@ -241,6 +241,15 @@ def _prepare(ctx: Context, env_name: str | None) -> str:
 @paths_argument
 @env_option
 @host_paths_option
+@click.option(
+    "-p",
+    "--pipe",
+    is_flag=True,
+    help=(
+        "Pipe stdin into the tool: no TTY is allocated (podman run -i), so "
+        "interactive tool UIs are disabled. E.g. ai agent llm . -p -- 'x' < f.txt"
+    ),
+)
 @click.pass_context
 def agent(
     click_ctx: click.Context,
@@ -248,6 +257,7 @@ def agent(
     paths: tuple[str, ...],
     env_name: str | None,
     host_paths: bool | None,
+    pipe: bool,
 ) -> None:
     """Start a specific AI-agent/tool.
 
@@ -267,6 +277,7 @@ def agent(
         env=env,
         include_pi_volume=spec.include_pi_volume,
         workdir_arg=spec.workdir_arg,
+        tty=not pipe,
         dryrun=ctx.dryrun,
     )
 
