@@ -1,4 +1,0 @@
-env = "base"
-log_level = "INFO"
-dryrun = false
-
